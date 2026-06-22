@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>TurtleBot3 Digital Twin Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/EventEmitter/5.2.8/EventEmitter.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: monospace;
+      background: #1a1a1a;
+      color: #e0e0e0;
+      padding: 20px;
+    }
+    h1 { color: #00ff99; margin-bottom: 20px; font-size: 1.4em; }
+    h2 { color: #aaa; font-size: 0.9em; text-transform: uppercase;
+         letter-spacing: 2px; margin-bottom: 10px; }
+
+    #status-bar {
+      padding: 8px 12px;
+      margin-bottom: 20px;
+      border-radius: 4px;
+      font-size: 0.85em;
+    }
+    .connected    { background: #1a3a2a; color: #00ff99; border: 1px solid #00ff99; }
+    .disconnected { background: #3a1a1a; color: #ff4444; border: 1px solid #ff4444; }
+
+    #battery-warning {
+      display: none;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      border-radius: 4px;
+      font-size: 0.88em;
+      background: #3a2a0a;
+      color: #ffcc00;
+      border: 1px solid #ffcc00;
+      align-items: center;
+      gap: 10px;
+    }
+    #battery-warning.show { display: flex; }
+    #dock-btn {
+      background: #1a1a1a;
+      color: #ffcc00;
+      border: 1px solid #ffcc00;
+      border-radius: 4px;
+      padding: 4px 10px;
+      font-family: monospace;
+      font-size: 0.85em;
+      cursor: pointer;
+      margin-left: auto;
+    }
+    #dock-btn:hover { background: #2a2208; }
+    #dock-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: #252525;
+      border: 1px solid #333;
+      border-radius: 6px;
+      padding: 16px;
+    }
+    .card.full { grid-column: 1 / -1; }
+
+    .value {
+      font-size: 1.6em;
+      color: #00ff99;
+      margin: 8px 0 4px;
+    }
+    .label { font-size: 0.75em; color: #888; }
+
+    #battery-bar-wrap {
+      background: #333;
+      border-radius: 4px;
+      height: 20px;
+      margin: 8px 0;
+      overflow: hidden;
+    }
+    #battery-bar {
+      height: 100%;
+      background: #00ff99;
+      transition: width 0.5s, background 0.5s;
+      border-radius: 4px;
+    }
+    #battery-status { font-size: 0.8em; color: #888; }
+
+    #obstacle-indicator {
+      display: inline-block;
+      width: 14px; height: 14px;
+      border-radius: 50%;
+      background: #333;
+      margin-right: 8px;
+      vertical-align: middle;
+    }
+    #obstacle-indicator.active { background: #ff4444; box-shadow: 0 0 8px #ff4444; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
+    th { color: #888; font-weight: normal; text-align: left;
+         padding: 4px 8px; border-bottom: 1px solid #333; }
+    td { padding: 6px 8px; border-bottom: 1px solid #2a2a2a; }
+    tr.visited td { color: #00ff99; }
+    tr.current td { color: #ffcc00; }
+
+    #command-section { margin-top: 8px; }
+    select, button {
+      background: #333;
+      color: #e0e0e0;
+      border: 1px solid #444;
+      border-radius: 4px;
+      padding: 8px 12px;
+      font-family: monospace;
+      font-size: 0.9em;
+      cursor: pointer;
+      margin-right: 8px;
+    }
+    button:hover { background: #444; border-color: #00ff99; color: #00ff99; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    #send-feedback {
+      font-size: 0.8em;
+      color: #888;
+      margin-top: 8px;
+      min-height: 1.2em;
+    }
+
+    #log {
+      background: #111;
+      border: 1px solid #333;
+      border-radius: 4px;
+      padding: 10px;
+      height: 140px;
+      overflow-y: auto;
+      font-size: 0.78em;
+      color: #888;
+    }
+    #log .entry { margin-bottom: 3px; }
+    #log .entry.info  { color: #00ff99; }
+    #log .entry.warn  { color: #ffcc00; }
+    #log .entry.error { color: #ff4444; }
+
+    #ip-bar {
+      background: #1a1a2a;
+      border: 1px solid #334;
+      border-radius: 4px;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      font-size: 0.82em;
+      color: #aaa;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    #ip-bar input {
+      background: #222;
+      border: 1px solid #444;
+      border-radius: 4px;
+      color: #e0e0e0;
+      font-family: monospace;
+      font-size: 0.95em;
+      padding: 4px 8px;
+      width: 220px;
+    }
+    #ip-bar button {
+      padding: 4px 10px;
+      font-size: 0.85em;
+      margin-right: 0;
+    }
+  </style>
+</head>
+<body>
+
+<h1>&#x1F916; TurtleBot3 Digital Twin Dashboard</h1>
+
+<!-- IP override bar avoids hardcoding the Docker Desktop IP, does not matter that much since we now use localhost -->
+<div id="ip-bar">
+  ROS bridge URL:
+  <input id="ros-url-input" type="text" value="ws://192.168.65.6:9090" />
+  <button onclick="reconnect()">Connect</button>
+  <span id="ip-hint" style="color:#555;">
+    Default: change according to how_to_run_our_code.txt 
+  </span>
+</div>
+
+<div id="status-bar" class="disconnected">
+  &#x25CF; Disconnected from ROS bridge —> press Connect or wait for auto-retry
+</div>
+
+<div id="battery-warning">
+  <span>&#x26A0; Battery low (<span id="warning-pct">--</span>%) —> consider sending the robot to dock</span>
+  <button id="dock-btn" onclick="sendToDock()">Send to Dock &#x2192;</button>
+</div>
+
+<div class="grid">
+
+  <div class="card">
+    <h2>Robot Position</h2>
+    <div class="value" id="pos-grid">—</div>
+    <div class="label">Grid tile (row, col)</div>
+    <div class="value" id="pos-meters" style="font-size:1em; color:#aaa;">—</div>
+    <div class="label">World coordinates (m)</div>
+  </div>
+
+  <div class="card">
+    <h2>Current Target</h2>
+    <div class="value" id="current-target">—</div>
+    <div class="label">Navigation goal</div>
+    <div style="margin-top:12px;">
+      <span id="obstacle-indicator"></span>
+      <span id="obstacle-text" style="font-size:0.85em;">No obstacle detected</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Battery</h2>
+    <div id="battery-bar-wrap">
+      <div id="battery-bar" style="width:100%"></div>
+    </div>
+    <div class="value" id="battery-pct">100.0%</div>
+    <div id="battery-status" class="label">DRAINING</div>
+  </div>
+
+  <div class="card">
+    <h2>Measurements</h2>
+    <div class="value" id="meas-count">0 / 8</div>
+    <div class="label">Plants visited this round</div>
+    <div style="margin-top:8px; font-size:0.8em; color:#888;" id="last-measurement">
+      No measurements yet
+    </div>
+  </div>
+
+  <div class="card full">
+    <h2>Plant Measurements</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Plant ID</th>
+          <th>Round 1 Temp (°C)</th>
+          <th id="round2-temp-header" style="display:none;">Round 2 Temp (°C)</th>
+          <th>Round 1 Humidity (%)</th>
+          <th id="round2-hum-header" style="display:none;">Round 2 Humidity (%)</th>
+          <th>Change Needed</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="plant-table-body">
+        <tr><td colspan="6" style="color:#555; padding:12px 8px;">
+          Waiting for measurements...
+        </td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card full">
+    <h2>&#x21C4; Bidirectional Control — Send Command to Robot</h2>
+    <div id="command-section">
+      <select id="plant-select">
+        <option value="">— Select a plant target —</option>
+      </select>
+      <button id="send-btn" disabled onclick="sendCommand()">
+        Send Priority Target &#x2192;
+      </button>
+      <span id="dropdown-hint" style="font-size:0.78em; color:#555; margin-left:4px;">
+        Only unvisited plants shown
+      </span>
+      <div id="send-feedback"></div>
+    </div>
+  </div>
+
+  <div class="card full">
+    <h2>Event Log</h2>
+    <div id="log"></div>
+  </div>
+
+</div>
+
+<script>
+  // State 
+  const state = {
+    connected: false,
+    battery: 1.0,
+    atDock: false,
+    // plantMeasurements[round][plant_id] = temp
+    // round is 1-indexed string key
+    plantMeasurements: { '1': {}, '2': {} },
+    // plantHumidity[round][plant_id] = humidity -> same shape as
+    // plantMeasurements now, round-keyed so round 2 starts empty instead
+    // of showing stale round-1 readings (was the bug before)
+    plantHumidity: { '1': {}, '2': {} },
+    // plantStatus[plant_id] = { temp, humidity, change_needed } — merged
+    // view published by twin_core on /twin/state
+    plantStatus: {},
+    currentRound: 1,
+    currentTarget: null,
+    obstacleActive: false,
+    robotGridPos: null,
+    robotPosM: null,
+  };
+
+  //  Logging 
+  function log(msg, level = 'info') {
+    const el = document.getElementById('log');
+    const now = new Date().toLocaleTimeString();
+    const div = document.createElement('div');
+    div.className = `entry ${level}`;
+    div.textContent = `[${now}] ${msg}`;
+    el.prepend(div);
+    if (el.children.length > 100) el.removeChild(el.lastChild);
+  }
+
+  // !!!! ROS connection 
+  // Reads the URL from the input box 
+  // Default is 192.168.65.6:9090 (my IP used when we did specific ips) .
+  // If IP changes, just update the box and click Connect, give default to graders
+  function getRosUrl() {
+    return document.getElementById('ros-url-input').value.trim();
+  }
+
+  let ros = null;
+  let commandPub = null;
+  let retryTimer = null;
+
+  function reconnect() {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (ros) {
+      try { ros.close(); } catch(e) {}
+    }
+    const url = getRosUrl();
+    log(`Connecting to ${url}...`, 'info');
+    ros = new ROSLIB.Ros({ url });
+
+    ros.on('connection', () => {
+      state.connected = true;
+      document.getElementById('status-bar').className = 'connected';
+      document.getElementById('status-bar').textContent =
+        `● Connected to ROS bridge on ${getRosUrl()}`;
+      document.getElementById('send-btn').disabled = false;
+      log('Connected to rosbridge', 'info');
+
+      // Recreate publisher against the live ros instance
+      commandPub = new ROSLIB.Topic({
+        ros,
+        name: '/dashboard/priority_target',
+        messageType: 'std_msgs/String'
+      });
+
+      subscribeAll();
+    });
+
+    ros.on('error', (e) => {
+      log('Connection error — is rosbridge running? ' + e, 'error');
+    });
+
+    ros.on('close', () => {
+      state.connected = false;
+      document.getElementById('status-bar').className = 'disconnected';
+      document.getElementById('status-bar').textContent =
+        `● Disconnected — retrying ${getRosUrl()} in 3s...`;
+      document.getElementById('send-btn').disabled = true;
+      log('Disconnected from rosbridge — retrying...', 'warn');
+      retryTimer = setTimeout(reconnect, 3000);
+    });
+  }
+
+  //  Subscriptions 
+  function subscribeAll() {
+
+    new ROSLIB.Topic({
+      ros, name: '/robot/position', messageType: 'std_msgs/String'
+    }).subscribe(msg => {
+      try {
+        const d = JSON.parse(msg.data);
+        state.robotGridPos = [d.row, d.col];
+        document.getElementById('pos-grid').textContent = `(${d.row}, ${d.col})`;
+      } catch(e) {}
+    });
+
+    new ROSLIB.Topic({
+      ros, name: '/current_target', messageType: 'std_msgs/String'
+    }).subscribe(msg => {
+      state.currentTarget = msg.data;
+      document.getElementById('current-target').textContent = msg.data || '—';
+      if (msg.data === 'dock') {
+        log('Robot heading to dock', 'info');
+      }
+      updatePlantTable();
+    });
+
+    // Accurate arrival signal —> only true once navigation_node confirms
+    // the robot has actually reached the dock, not the instant it starts
+    // heading there (that's what the /current_target='dock' means).
+    new ROSLIB.Topic({
+      ros, name: '/robot/at_dock', messageType: 'std_msgs/Bool'
+    }).subscribe(msg => {
+      state.atDock = msg.data;
+      if (msg.data) {
+        log('Robot arrived at dock — charging', 'info');
+      }
+      updateBattery(state.battery);
+    });
+
+    new ROSLIB.Topic({
+      ros, name: '/battery_state', messageType: 'sensor_msgs/BatteryState'
+    }).subscribe(msg => {
+      state.battery = msg.percentage;
+      updateBattery(msg.percentage);
+    });
+
+    new ROSLIB.Topic({
+      ros, name: '/plant/measurement', messageType: 'std_msgs/String'
+    }).subscribe(msg => {
+      try {
+        const d = JSON.parse(msg.data);
+        const round = String(state.currentRound);
+        if (!state.plantMeasurements[round]) state.plantMeasurements[round] = {};
+        state.plantMeasurements[round][d.plant_id] = d.temp;
+        updatePlantTable();
+        document.getElementById('last-measurement').textContent =
+          `Last: ${d.plant_id} = ${d.temp}°C`;
+        log(`Measurement: ${d.plant_id} = ${d.temp}°C`, 'info');
+      } catch(e) {}
+    });
+
+    new ROSLIB.Topic({
+      ros, name: '/plant/humidity_measurement', messageType: 'std_msgs/String'
+    }).subscribe(msg => {
+      try {
+        const d = JSON.parse(msg.data);
+        const round = String(state.currentRound);
+        if (!state.plantHumidity[round]) state.plantHumidity[round] = {};
+        state.plantHumidity[round][d.plant_id] = d.humidity;
+        updatePlantTable();
+        log(`Measurement: ${d.plant_id} = ${d.humidity}% humidity`, 'info');
+      } catch(e) {}
+    });
+
+    new ROSLIB.Topic({
+      ros, name: '/navigation/round', messageType: 'std_msgs/String'
+    }).subscribe(msg => {
+      const newRound = parseInt(msg.data, 10);
+      if (newRound !== state.currentRound) {
+        log(`Starting round ${newRound} — measurement columns reset`, 'info');
+        state.currentRound = newRound;
+        // Show the round 2 column headers once we enter round 2
+        if (newRound >= 2) {
+          document.getElementById('round2-temp-header').style.display = '';
+          document.getElementById('round2-hum-header').style.display = '';
+        }
+        updatePlantTable();
+      }
+    });
+
+    new ROSLIB.Topic({
+      ros, name: '/twin/state', messageType: 'std_msgs/String'
+    }).subscribe(msg => {
+      try {
+        const d = JSON.parse(msg.data);
+
+        const wasActive = state.obstacleActive;
+        state.obstacleActive = d.obstacle_active;
+        updateObstacle(d.obstacle_active);
+        if (d.obstacle_active && !wasActive)
+          log('Obstacle detected — twin rerouting', 'warn');
+        else if (!d.obstacle_active && wasActive)
+          log('Obstacle cleared', 'info');
+
+        if (d.robot_pos_m) {
+          state.robotPosM = d.robot_pos_m;
+          document.getElementById('pos-meters').textContent =
+            `(${d.robot_pos_m[0].toFixed(3)}, ${d.robot_pos_m[1].toFixed(3)}) m`;
+        }
+
+        if (d.plant_measurements && Object.keys(d.plant_measurements).length > 0) {
+          const round = String(state.currentRound);
+          if (!state.plantMeasurements[round]) state.plantMeasurements[round] = {};
+          // twin/state sends the full map for the current round only
+          state.plantMeasurements[round] = d.plant_measurements;
+          updatePlantTable();
+        }
+
+        if (d.plant_humidity && Object.keys(d.plant_humidity).length > 0) {
+          const round = String(state.currentRound);
+          if (!state.plantHumidity[round]) state.plantHumidity[round] = {};
+          state.plantHumidity[round] = d.plant_humidity;
+          updatePlantTable();
+        }
+
+        if (d.plant_status && Object.keys(d.plant_status).length > 0) {
+          state.plantStatus = d.plant_status;
+          updatePlantTable();
+        }
+      } catch(e) {}
+    });
+
+    log('Subscribed to all topics', 'info');
+  }
+
+  //  UI updates 
+  function updateBattery(pct) {
+    const bar = document.getElementById('battery-bar');
+    const pctEl = document.getElementById('battery-pct');
+    const statusEl = document.getElementById('battery-status');
+    const width = Math.max(0, Math.min(100, pct * 100));
+    bar.style.width = width + '%';
+    bar.style.background = width > 50 ? '#00ff99' :
+                           width > 20 ? '#ffcc00' : '#ff4444';
+    pctEl.textContent = width.toFixed(1) + '%';
+    statusEl.textContent = state.atDock ? '⚡ CHARGING' : 'DRAINING';
+    statusEl.style.color = state.atDock ? '#00ff99' : '#888';
+
+    // Low battery warning —> only should give while actually draining, not while
+    // already charging at the dock!! -> fixed 
+    const warning = document.getElementById('battery-warning');
+    if (width < 20 && !state.atDock) {
+      warning.classList.add('show');
+      document.getElementById('warning-pct').textContent = width.toFixed(0);
+    } else {
+      warning.classList.remove('show');
+    }
+  }
+
+  function updateObstacle(active) {
+    const ind = document.getElementById('obstacle-indicator');
+    const txt = document.getElementById('obstacle-text');
+    if (active) {
+      ind.classList.add('active');
+      txt.textContent = 'Obstacle detected — rerouting';
+      txt.style.color = '#ff4444';
+    } else {
+      ind.classList.remove('active');
+      txt.textContent = 'No obstacle detected';
+      txt.style.color = '#888';
+    }
+  }
+
+  function updatePlantTable() {
+    const tbody = document.getElementById('plant-table-body');
+    const round1 = state.plantMeasurements['1'] || {};
+    const round2 = state.plantMeasurements['2'] || {};
+    const currentRoundData = state.currentRound === 1 ? round1 : round2;
+
+    const humRound1 = state.plantHumidity['1'] || {};
+    const humRound2 = state.plantHumidity['2'] || {};
+
+    const count = Object.keys(currentRoundData).length;
+    document.getElementById('meas-count').textContent = `${count} / 8`;
+
+    const allPlants = [
+      'plant_01','plant_02','plant_03','plant_04',
+      'plant_05','plant_06','plant_07','plant_08'
+    ];
+
+    const showRound2 = state.currentRound >= 2;
+
+    tbody.innerHTML = allPlants.map(pid => {
+      const temp1 = round1[pid];
+      const temp2 = round2[pid];
+      const currentTemp = currentRoundData[pid];
+      const isCurrent = state.currentTarget === pid;
+      // Visited = has a measurement in the CURRENT round
+      const isVisited = currentTemp !== undefined;
+      const rowClass = isCurrent ? 'current' : isVisited ? 'visited' : '';
+      const temp1Str = temp1 !== undefined ? temp1.toFixed(1) + ' °C' : '—';
+      const temp2Str = temp2 !== undefined ? temp2.toFixed(1) + ' °C' : '—';
+
+      const humidity1 = humRound1[pid];
+      const humidity2 = humRound2[pid];
+      const humidity1Str = humidity1 !== undefined ? humidity1.toFixed(1) + ' %' : '—';
+      const humidity2Str = humidity2 !== undefined ? humidity2.toFixed(1) + ' %' : '—';
+
+      const changeNeeded = state.plantStatus[pid]
+        ? state.plantStatus[pid].change_needed
+        : '—';
+      const needsChange = changeNeeded && changeNeeded !== '—' && changeNeeded !== 'none — healthy';
+
+      const status = isCurrent ? '▶ Visiting' :
+                     isVisited ? '✓ Done' : 'Pending';
+      const round2TempCell = showRound2
+        ? `<td>${temp2Str}</td>`
+        : '';
+      const round2HumCell = showRound2
+        ? `<td>${humidity2Str}</td>`
+        : '';
+      return `<tr class="${rowClass}">
+        <td>${pid}</td>
+        <td>${temp1Str}</td>
+        ${round2TempCell}
+        <td>${humidity1Str}</td>
+        ${round2HumCell}
+        <td style="color:${needsChange ? '#ffcc00' : '#888'};">${changeNeeded}</td>
+        <td>${status}</td>
+      </tr>`;
+    }).join('');
+
+    // Rebuild dropdown — unvisited plants in the current round, OR every
+    // plant if we're parked at the dock waiting for the next round to
+    // start (currentRoundData at that point still reflects the round
+    // that just finished, so the normal check would wrongly show none).
+    const sel = document.getElementById('plant-select');
+    const currentVal = sel.value;
+    sel.innerHTML = '<option value="">— Select a plant target —</option>';
+    allPlants.forEach(pid => {
+      const isVisitedThisRound = currentRoundData[pid] !== undefined;
+      const isCurrent = state.currentTarget === pid;
+      const missionOver = state.currentTarget === 'none';
+      const waitingAtDock = state.atDock && !missionOver;
+      if (waitingAtDock || (!isVisitedThisRound && !isCurrent)) {
+        const opt = document.createElement('option');
+        opt.value = pid;
+        opt.textContent = pid;
+        sel.appendChild(opt);
+      }
+    });
+    // Restore selection if still valid
+    if (currentVal && [...sel.options].some(o => o.value === currentVal)) {
+      sel.value = currentVal;
+    }
+  }
+
+  //  Bidirectional: send command 
+  function sendCommand() {
+    const sel = document.getElementById('plant-select');
+    const fb = document.getElementById('send-feedback');
+    if (!sel.value) {
+      fb.textContent = 'Please select a plant target first.';
+      return;
+    }
+    if (!commandPub) {
+      fb.textContent = 'Not connected — cannot send command.';
+      return;
+    }
+    commandPub.publish(new ROSLIB.Message({ data: sel.value }));
+    fb.textContent = `✓ Sent priority target: ${sel.value}`;
+    log(`Dashboard → robot: priority target = ${sel.value}`, 'info');
+    setTimeout(() => fb.textContent = '', 3000);
+  }
+
+  // Manual "Send to Dock"  reuses the same priority_target channel,
+  // navigation_node treats the literal string 'dock' as a special case
+  // and calls its existing go_to_dock() routine instead of looking up a plant.
+  function sendToDock() {
+    if (!commandPub) {
+      log('Not connected — cannot send dock command.', 'error');
+      return;
+    }
+    commandPub.publish(new ROSLIB.Message({ data: 'dock' }));
+    log('Dashboard → robot: manual dock command sent', 'info');
+  }
+
+  //  Init stuff
+  updatePlantTable();
+  updateObstacle(false);
+  updateBattery(1.0);
+  log('Dashboard initialised — connecting to rosbridge...', 'info');
+  reconnect();
+</script>
+</body>
+</html>
